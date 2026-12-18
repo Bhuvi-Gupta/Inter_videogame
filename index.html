@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JOYPOINTS!</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0b16; }
+  body { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  canvas {
+    image-rendering: pixelated; image-rendering: crisp-edges;
+    background: #000; touch-action: none; cursor: pointer;
+    box-shadow: 0 0 0 4px #2a2a44, 0 0 60px #000;
+  }
+</style>
+</head>
+<body>
+<canvas id="c" width="640" height="400"></canvas>
+<script>
+'use strict';
+// ============================================================
+//  JOYPOINTS!  -  a tiny retro party game
+// ============================================================
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const W = 640, H = 400;
+function fit() {
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = Math.floor(W * s) + 'px';
+  cv.style.height = Math.floor(H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const wf = t => [0, 1, 0, 3][Math.floor(t * 8) % 4]; // walk frame
+
+// ------------------------------------------------------------
+//  5x7 pixel font
+// ------------------------------------------------------------
+const FONT = {
+  'A':[14,17,17,31,17,17,17],'B':[30,17,17,30,17,17,30],'C':[14,17,16,16,16,17,14],'D':[30,17,17,17,17,17,30],
+  'E':[31,16,16,30,16,16,31],'F':[31,16,16,30,16,16,16],'G':[14,17,16,23,17,17,15],'H':[17,17,17,31,17,17,17],
+  'I':[14,4,4,4,4,4,14],'J':[7,2,2,2,2,18,12],'K':[17,18,20,24,20,18,17],'L':[16,16,16,16,16,16,31],
+  'M':[17,27,21,21,17,17,17],'N':[17,17,25,21,19,17,17],'O':[14,17,17,17,17,17,14],'P':[30,17,17,30,16,16,16],
+  'Q':[14,17,17,17,21,18,13],'R':[30,17,17,30,20,18,17],'S':[15,16,16,14,1,1,30],'T':[31,4,4,4,4,4,4],
+  'U':[17,17,17,17,17,17,14],'V':[17,17,17,17,17,10,4],'W':[17,17,17,21,21,21,10],'X':[17,17,10,4,10,17,17],
+  'Y':[17,17,10,4,4,4,4],'Z':[31,1,2,4,8,16,31],
+  '0':[14,17,19,21,25,17,14],'1':[4,12,4,4,4,4,14],'2':[14,17,1,2,4,8,31],'3':[31,2,4,2,1,17,14],
+  '4':[2,6,10,18,31,2,2],'5':[31,16,30,1,1,17,14],'6':[6,8,16,30,17,17,14],'7':[31,1,2,4,8,8,8],
+  '8':[14,17,17,14,17,17,14],'9':[14,17,17,15,1,2,12],
+  ' ':[0,0,0,0,0,0,0],'!':[4,4,4,4,4,0,4],'?':[14,17,1,2,4,0,4],'.':[0,0,0,0,0,12,12],',':[0,0,0,0,12,4,8],
+  ':':[0,12,12,0,12,12,0],'-':[0,0,0,31,0,0,0],'+':[0,4,4,31,4,4,0],"'":[4,4,8,0,0,0,0],'/':[1,1,2,4,8,16,16],
+  '(':[2,4,8,8,8,4,2],')':[8,4,2,2,2,4,8],'<':[2,4,8,16,8,4,2],'>':[8,4,2,1,2,4,8],'=':[0,0,31,0,31,0,0],
+  '*':[0,4,21,14,21,4,0],'@':[0,10,31,31,14,4,0],'_':[0,0,0,0,0,0,31],'"':[10,10,0,0,0,0,0],'#':[10,10,31,10,31,10,10]
+};
+function glyphs(s, x, y, sz, col) {
+  ctx.fillStyle = col;
+  for (let i = 0; i < s.length; i++) {
+    const g = FONT[s[i]]; if (!g) continue;
+    for (let r = 0; r < 7; r++) {
+      const row = g[r]; if (!row) continue;
+      for (let c = 0; c < 5; c++) if (row & (16 >> c)) ctx.fillRect(x + i * 6 * sz + c * sz, y + r * sz, sz, sz);
+    }
+  }
+}
+function txt(s, x, y, sz = 2, col = '#fff', align = 'left', shadow = '#000') {
+  s = String(s).toUpperCase();
+  const w = s.length * 6 * sz - sz;
+  if (align === 'center') x -= w / 2; else if (align === 'right') x -= w;
+  x = Math.round(x); y = Math.round(y);
+  if (shadow) glyphs(s, x + sz, y + sz, sz, shadow);
+  glyphs(s, x, y, sz, col);
+  return w;
+}
+
+// ------------------------------------------------------------
+//  Audio (all synthesized - no files)
+// ------------------------------------------------------------
+let AC = null, master = null, musicOn = true, voiceMode = 'retro', noiseBuf = null;
+function initAudio() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    master = AC.createGain(); master.gain.value = 0.5; master.connect(AC.destination);
+    startMusic();
+  } catch (e) { AC = null; }
+}
+function env(g, t, a, peak, d) {
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(peak, t + a);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
+}
+function tone(type, f0, f1, dur, vol = 0.3, delay = 0) {
+  if (!AC) return;
+  const t = AC.currentTime + delay;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t);
+  if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  env(g, t, 0.005, vol, dur); o.connect(g); g.connect(master);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+function noiseSrc() {
+  if (!noiseBuf) {
+    noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const s = AC.createBufferSource(); s.buffer = noiseBuf; return s;
+}
+function noiseHit(type, f0, f1, dur, vol, delay = 0, Q = 1, att = 0.01) {
+  if (!AC) return;
+  const t = AC.currentTime + delay;
+  const s = noiseSrc(), f = AC.createBiquadFilter(), g = AC.createGain();
+  f.type = type; f.Q.value = Q; f.frequency.setValueAtTime(f0, t);
+  if (f1) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  env(g, t, att, vol, dur); s.connect(f); f.connect(g); g.connect(master);
+  s.start(t, Math.random()); s.stop(t + att + dur + 0.05);
+}
+const SFX = {
+  blip()   { tone('square', 660, null, 0.06, 0.12); },
+  select() { tone('square', 523, null, 0.08, 0.14); tone('square', 784, null, 0.12, 0.14, 0.08); },
+  coin()   { tone('square', 988, null, 0.08, 0.16); tone('square', 1319, null, 0.28, 0.16, 0.08); },
+  boink() {
+    if (!AC) return;
+    const t = AC.currentTime;
+    const o = AC.createOscillator(), g = AC.createGain(), l = AC.createOscillator(), lg = AC.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(170, t);
+    o.frequency.exponentialRampToValueAtTime(560, t + 0.12);
+    o.frequency.exponentialRampToValueAtTime(240, t + 0.55);
+    l.frequency.value = 22; lg.gain.setValueAtTime(110, t); lg.gain.exponentialRampToValueAtTime(1, t + 0.55);
+    l.connect(lg); lg.connect(o.frequency);
+    env(g, t, 0.005, 0.55, 0.55); o.connect(g); g.connect(master);
+    o.start(t); l.start(t); o.stop(t + 0.65); l.stop(t + 0.65);
+  },
+  swish()  { noiseHit('bandpass', 600, 2600, 0.12, 0.14, 0, 1.5); },
+  whoosh() { noiseHit('bandpass', 400, 2200, 0.28, 0.22, 0, 2); },
+  thwack() { noiseHit('lowpass', 3000, 300, 0.12, 0.7); tone('sine', 170, 50, 0.16, 0.7); },
+  thud()   { tone('sine', 130, 60, 0.1, 0.3); },
+  glug()   { tone('sine', 170, 420, 0.09, 0.35); tone('sine', 130, 360, 0.08, 0.25, 0.11); },
+  hic()    { tone('square', 280, 760, 0.07, 0.12); noiseHit('highpass', 2000, null, 0.03, 0.08); },
+  pop()    { tone('sine', 900, 180, 0.07, 0.35); noiseHit('highpass', 2000, null, 0.04, 0.25); },
+  clink()  { tone('triangle', 2100, 1900, 0.18, 0.14); tone('triangle', 2700, null, 0.12, 0.1, 0.04); },
+  inhale() { noiseHit('bandpass', 700, 1500, 0.4, 0.09, 0, 4, 0.1); },
+  exhale() { noiseHit('lowpass', 2600, 350, 1.0, 0.22, 0, 1, 0.06); },
+  click()  { noiseHit('highpass', 3500, null, 0.03, 0.35); tone('square', 1300, null, 0.02, 0.08); },
+  camera() { noiseHit('highpass', 3000, null, 0.15, 0.35); tone('square', 1800, null, 0.03, 0.1); tone('sine', 2400, 300, 0.25, 0.12, 0.05); },
+};
+// Formant "voice" synth: sawtooth through vowel filters
+function formant({ f0, dur, vol, F }) {
+  const t = AC.currentTime;
+  const src = AC.createOscillator(); src.type = 'sawtooth';
+  src.frequency.setValueAtTime(f0[0], t); src.frequency.linearRampToValueAtTime(f0[1], t + dur);
+  const vib = AC.createOscillator(), vg = AC.createGain();
+  vib.frequency.value = 7; vg.gain.value = f0[0] * 0.025; vib.connect(vg); vg.connect(src.frequency);
+  const out = AC.createGain();
+  out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(vol, t + 0.03);
+  out.gain.setValueAtTime(vol, t + dur * 0.6); out.gain.linearRampToValueAtTime(0, t + dur);
+  out.connect(master);
+  F.forEach(([a, b, q, g]) => {
+    const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = q;
+    bp.frequency.setValueAtTime(a, t); bp.frequency.linearRampToValueAtTime(b, t + dur);
+    const gg = AC.createGain(); gg.gain.value = g;
+    src.connect(bp); bp.connect(gg); gg.connect(out);
+  });
+  src.start(t); vib.start(t); src.stop(t + dur + 0.05); vib.stop(t + dur + 0.05);
+}
+function voice(kind) {
+  if (!AC) return;
+  if (voiceMode === 'real' && 'speechSynthesis' in window) {
+    const u = new SpeechSynthesisUtterance(kind === 'ow' ? 'Ow!' : 'Ugh!');
+    u.pitch = kind === 'ow' ? 1.7 : 0.4; u.rate = kind === 'ow' ? 1.1 : 0.85;
+    speechSynthesis.cancel(); speechSynthesis.speak(u); return;
+  }
+  if (kind === 'ow') {
+    formant({ f0: [360, 230], dur: 0.5, vol: 1.5, F: [[850, 380, 5, 3], [1250, 750, 7, 2], [2900, 2600, 9, 0.6]] });
+  } else {
+    formant({ f0: [150, 100], dur: 0.32, vol: 1.7, F: [[650, 560, 5, 3], [1150, 1050, 7, 2], [2500, 2400, 9, 0.6]] });
+    noiseHit('bandpass', 1400, 700, 0.15, 0.08, 0.28, 2);
+  }
+}
+// Chiptune background loop
+const MEL  = [72,0,76,79, 81,79,76,0, 77,0,81,84, 79,0,76,0, 74,0,77,81, 79,77,74,0, 76,74,72,71, 72,0,0,0];
+const BASS = [48,0,55,0, 48,0,55,0, 53,0,60,0, 48,0,55,0, 50,0,57,0, 55,0,59,0, 48,0,55,0, 48,0,43,0];
+let musicTimer = null, nextNote = 0, step = 0;
+function note(type, midi, t, d, v) {
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + d + 0.02);
+}
+function startMusic() {
+  if (musicTimer) return;
+  nextNote = AC.currentTime + 0.1;
+  musicTimer = setInterval(() => {
+    if (!musicOn || AC.state !== 'running') { nextNote = AC.currentTime + 0.1; return; }
+    const spb = 0.17;
+    while (nextNote < AC.currentTime + 0.2) {
+      const m = MEL[step % MEL.length], b = BASS[step % BASS.length];
+      if (m) note('square', m, nextNote, spb * 0.9, 0.035);
+      if (b) note('triangle', b, nextNote, spb * 0.95, 0.1);
+      nextNote += spb; step++;
+    }
+  }, 50);
+}
+
+// ------------------------------------------------------------
+//  Characters
+// ------------------------------------------------------------
+const CHARS = [
+  { id:'kirti',  name:'KIRTI',  role:'DOCTOR',    scene:'DRESS UP',    skin:'#e8b48a', hair:'#2b1810', hairStyle:'long',     shirt:'#ff7eb6', pants:'#34426e', coat:true, doctor:true, female:true },
+  { id:'megh',   name:'MEGH',   role:'DOCTOR',    scene:'CLINIC',      skin:'#c98e5e', hair:'#16120f', hairStyle:'short',    shirt:'#5aa0e6', pants:'#3a3a48', coat:true, doctor:true, glasses:true },
+  { id:'tara',   name:'TARA',   role:'TEEN GIRL', scene:'CLINIC',      skin:'#ecbc94', hair:'#4a2a18', hairStyle:'ponytail', shirt:'#ff5fa8', pants:'#4c6fd6', female:true },
+  { id:'aditi',  name:'ADITI',  role:'MOM-TO-BE', scene:'LIVING ROOM', skin:'#d9a070', hair:'#1d1210', hairStyle:'bun',      dress:'#a463d8', pregnant:true, female:true },
+  { id:'nikhil', name:'NIKHIL', role:'ADULT MAN', scene:'CLINIC',      skin:'#c68a5a', hair:'#222222', hairStyle:'short',    shirt:'#3fae5a', pants:'#2b3a55', stubble:true },
+  { id:'ayush',  name:'AYUSH',  role:'BIG MAN',   scene:'LIVING ROOM', skin:'#b97a4c', hair:'#111111', hairStyle:'short',    shirt:'#d9503f', pants:'#444450', big:true, beard:true },
+];
+const C = {}; CHARS.forEach(c => C[c.id] = c);
+const MISSION = {
+  kirti: 'PICK YOUR LOOK!', megh: 'BOINK KIRTI ON THE HEAD!', tara: "HIT MEGH'S HEAD WITH CHOCOLATE!",
+  aditi: 'SMOKE THE CIGARETTE!', nikhil: 'PUNCH MEGH!', ayush: 'FINISH THE WINE BOTTLES!'
+};
+
+// Draw a pixel person. (x,y) = top-left, s = pixels per unit (16x32 unit grid).
+function drawPerson(P, x, y, s, o = {}) {
+  const f = o.facing || 1;
+  const big = !!P.big;
+  const tx = big ? 1 : 3, tw = big ? 14 : 10, aL = big ? -1 : 1, aR = big ? 15 : 13;
+  const R = (ux, uy, w, h, col) => {
+    ctx.fillStyle = col;
+    const px = f > 0 ? x + ux * s : x + (16 - ux - w) * s;
+    ctx.fillRect(Math.round(px), Math.round(y + uy * s), Math.round(w * s), Math.round(h * s));
+  };
+  const skin = P.skin, hair = P.hair;
+  const shirt = o.shirt || P.shirt, pants = o.pants || P.pants;
+  const coat = o.coat !== undefined ? o.coat : P.coat;
+  const dress = P.dress;
+  const COAT = '#f4f6fa';
+  const sl = coat ? COAT : (dress || shirt);
+  const armc = coat ? COAT : skin;
+  const sit = o.sit, walk = o.walk || 0;
+  const hs = P.hairStyle;
+
+  // back hair
+  if (hs === 'long' || hs === 'bun') R(3, 2, 10, 10, hair);
+  if (hs === 'ponytail') { R(1, 2, 3, 2, hair); R(1, 4, 2, 7, hair); R(2, 11, 1, 1, hair); }
+
+  // legs
+  if (dress) {
+    if (sit) { R(5, 25, 2, 3, skin); R(9, 25, 2, 3, skin); R(4, 28, 4, 2, '#3a2030'); R(8, 28, 4, 2, '#3a2030'); }
+    else {
+      const l1 = walk === 1 ? 1 : 0, l2 = walk === 3 ? 1 : 0;
+      R(5, 25, 2, 5 - l1, skin); R(9, 25, 2, 5 - l2, skin);
+      R(4, 30 - l1, 4, 2, '#3a2030'); R(8, 30 - l2, 4, 2, '#3a2030');
+    }
+  } else {
+    const lx1 = big ? 3 : 4, lx2 = 9, lw = big ? 4 : 3;
+    if (sit) {
+      R(lx1, 21, lw, 7, pants); R(lx2, 21, lw, 7, pants); R(7, 21, 2, 2, pants);
+      R(lx1 - 1, 28, lw + 1, 2, '#222'); R(lx2, 28, lw + 1, 2, '#222');
+    } else {
+      const l1 = walk === 1 ? 1 : 0, l2 = walk === 3 ? 1 : 0;
+      R(lx1, 21, lw, 9 - l1, pants); R(lx2, 21, lw, 9 - l2, pants); R(7, 21, 2, 2, pants);
+      R(lx1 - 1, 30 - l1, lw + 1, 2, '#222'); R(lx2, 30 - l2, lw + 1, 2, '#222');
+    }
+  }
+
+  // back arm
+  R(aL, 11, 2, 3, sl); R(aL, 14, 2, 5, armc); R(aL, 19, 2, 2, skin);
+  if (o.nails) { R(aL, 20.5, 0.75, 0.5, o.nails); R(aL + 1.25, 20.5, 0.75, 0.5, o.nails); }
+
+  // torso
+  if (dress) {
+    R(tx, 11, tw, 14, dress); R(7, 11, 2, 1, skin); R(tx, 18, tw, 1, '#8a4cc0');
+    if (P.pregnant) { R(tx + tw, 14, 2, 9, dress); R(tx + tw + 2, 16, 1, 5, dress); R(tx + tw, 15, 1, 3, '#c08ae8'); }
+  } else {
+    R(tx, 11, tw, 10, shirt); R(tx, 20, tw, 1, '#3a2a20');
+    if (big) R(tx + 2, 17, tw - 4, 1, 'rgba(0,0,0,0.12)');
+  }
+  if (coat) {
+    R(tx, 11, tw, 13, COAT); R(7, 11, 2, 7, shirt); R(7, 18, 2, 3, shirt); R(7, 21, 2, 3, pants);
+    R(6, 11, 1, 5, '#dde2ea'); R(9, 11, 1, 5, '#dde2ea');
+    R(4, 19, 2, 1, '#c9ced8'); R(10, 19, 2, 1, '#c9ced8'); R(10, 13, 2, 1, '#5aa0e6');
+  }
+  if (P.doctor) { // stethoscope
+    R(6, 11, 1, 4, '#4a4a55'); R(9, 11, 1, 4, '#4a4a55'); R(6, 15, 4, 1, '#4a4a55');
+    R(8, 16, 1, 2, '#4a4a55'); R(7.5, 17.5, 2, 1.5, '#c8ccd4');
+  }
+
+  // neck + head
+  R(7, 10, 2, 1, skin);
+  R(4, 1, 8, 9, skin); R(3, 5, 1, 2, skin); R(12, 5, 1, 2, skin);
+
+  // front hair
+  R(4, 0, 8, 2, hair);
+  if (hs === 'short') { R(4, 2, 1, 2, hair); R(11, 2, 1, 2, hair); R(5, 2, 3, 1, hair); }
+  else if (hs === 'long' || hs === 'bun') { R(3, 1, 2, 9, hair); R(11, 1, 2, 9, hair); R(5, 2, 4, 1, hair); }
+  else if (hs === 'ponytail') { R(4, 2, 1, 3, hair); R(11, 2, 1, 2, hair); R(5, 2, 5, 1, hair); R(3, 2, 1, 2, '#ff3d8b'); }
+  if (hs === 'bun') { R(6, -2, 4, 2, hair); R(5, -1, 6, 1, hair); R(9, -1, 1, 1, '#f5c542'); }
+
+  // face
+  const ex = o.expr || 'normal', dark = '#1b1b1b';
+  const lips = P.female ? '#c2405a' : '#8a3a30';
+  if (P.glasses) { R(5, 4, 2, 2, '#a8dcff'); R(9, 4, 2, 2, '#a8dcff'); R(7, 4, 2, 1, '#333'); }
+  if (ex === 'hurt' || ex === 'gulp') { R(5, 5, 2, 1, dark); R(9, 5, 2, 1, dark); }
+  else { R(6, 5, 1, 1, dark); R(9, 5, 1, 1, dark); }
+  if (o.blush > 0) { ctx.globalAlpha = Math.min(1, o.blush); R(5, 6, 1, 1, '#ff4a4a'); R(10, 6, 1, 1, '#ff4a4a'); ctx.globalAlpha = 1; }
+  if (P.stubble) R(5, 8, 6, 1, '#9b6a46');
+  if (P.beard) { R(4, 6, 1, 3, hair); R(11, 6, 1, 3, hair); R(4, 8, 8, 2, hair); R(6, 7, 4, 1, hair); }
+  const my = P.beard ? 8 : 7;
+  if (ex === 'normal') R(7, my, 2, 1, lips);
+  else if (ex === 'happy') { R(6, my, 1, 1, lips); R(7, my + 1 > 9 ? my : my + 1, 2, 1, lips); R(9, my, 1, 1, lips); }
+  else if (ex === 'hurt') R(7, my, 2, 2, '#4a1515');
+  else if (ex === 'smoke') R(8, my, 1, 1, lips);
+
+  // front arm (pose)
+  const A = aR, p = o.pose || 'down';
+  let hand;
+  if (p === 'down')         { R(A, 11, 2, 3, sl); R(A, 14, 2, 5, armc); R(A, 19, 2, 2, skin); hand = [A + 1, 20]; }
+  else if (p === 'up')      { R(A, 2, 2, 7, armc); R(A, 9, 2, 3, sl); R(A, 0, 2, 2, skin); hand = [A + 1, 1]; }
+  else if (p === 'forward') { R(A, 11, 3, 2, sl); R(A + 3, 11, 4, 2, armc); R(A + 7, 10, 2, 3, skin); hand = [A + 8, 11.5]; }
+  else if (p === 'bonk')    { R(A, 10, 2, 2, sl); R(A + 1, 7, 2, 3, armc); R(A + 3, 5, 3, 2, armc); R(A + 6, 3, 2, 3, skin); hand = [A + 7, 4]; }
+  else if (p === 'hold')    { R(A, 11, 2, 3, sl); R(A, 14, 2, 3, armc); R(A + 1, 16, 3, 2, armc); R(A + 3, 15, 2, 2, skin); hand = [A + 4, 16]; }
+  else if (p === 'mouth')   { R(A, 11, 2, 3, sl); R(A - 1, 9, 2, 3, armc); R(A - 3, 7, 2, 2, skin); hand = [A - 2, 8]; }
+  if (o.nails && p === 'down') { R(A, 20.5, 0.75, 0.5, o.nails); R(A + 1.25, 20.5, 0.75, 0.5, o.nails); }
+
+  return {
+    hx: f > 0 ? x + hand[0] * s : x + (16 - hand[0]) * s, hy: y + hand[1] * s,
+    mx: x + 8 * s, my: y + (my + 0.5) * s, f
+  };
+}
+
+// ------------------------------------------------------------
+//  Small drawing helpers
+// ------------------------------------------------------------
+function rect(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); }
+function blockCircle(cx, cy, r, col, b = 4) {
+  ctx.fillStyle = col;
+  for (let dy = -r; dy <= r; dy += b) {
+    const hw = Math.sqrt(Math.max(0, r * r - dy * dy));
+    const w = Math.round(hw / b) * b;
+    if (w > 0) ctx.fillRect(Math.round((cx - w) / b) * b, Math.round((cy + dy) / b) * b, w * 2, b);
+  }
+}
+function star(cx, cy, c = '#ffe14d', k = 2) { ctx.fillStyle = c; ctx.fillRect(cx - k, cy - 3 * k, 2 * k, 6 * k); ctx.fillRect(cx - 3 * k, cy - k, 6 * k, 2 * k); }
+function drawStars(cx, cy, t) {
+  for (let i = 0; i < 3; i++) { const a = t * 6 + i * 2.094; star(Math.round(cx + Math.cos(a) * 26), Math.round(cy + Math.sin(a) * 8)); }
+}
+function shadow(cx, y, w = 56) { ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(cx - w / 2, y - 4, w, 8); }
+function drawBottle(cx, cy, th, u = 4) {
+  ctx.save(); ctx.translate(Math.round(cx), Math.round(cy)); ctx.rotate(th);
+  const r = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x * u, y * u, w * u, h * u); };
+  r(-1.25, -1, 2.5, 5, '#1d5a2c'); r(-0.75, -2, 1.5, 1, '#1d5a2c'); r(-0.5, -3.75, 1, 1.75, '#1d5a2c');
+  r(-0.55, -4.5, 1.1, 1, '#8e1530'); r(-1.25, 0.5, 2.5, 1.75, '#f3e6c4'); r(-1.25, 1.0, 2.5, 0.4, '#9c1b2e');
+  r(-0.9, -0.8, 0.4, 3.5, '#3f9156');
+  ctx.restore();
+}
+function drawChoc(x, y, rot, k = 1) {
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y)); ctx.rotate(rot); ctx.scale(k, k);
+  rect(-8, -5, 7, 10, '#7b2fbe'); rect(-8, -5, 7, 2, '#9b55e0'); rect(-1, -5, 2, 10, '#d8d8e0');
+  rect(1, -5, 7, 10, '#5a3216'); rect(4, -5, 1, 10, '#3e2210'); rect(1, -1, 7, 1, '#3e2210');
+  ctx.restore();
+}
+function drawCig(sx, sy, f, burn, glow) {
+  const seg = (x0, len, col) => { if (f > 0) rect(Math.round(x0), sy - 2, len, 4, col); else rect(Math.round(x0 - len), sy - 2, len, 4, col); };
+  const paper = Math.round(4 + burn * 14);
+  seg(sx, 6, '#d98b3a');
+  seg(sx + f * 6, paper, '#f4f4f4');
+  seg(sx + f * (6 + paper), 2, '#9a9a9a');
+  const ex = sx + f * (8 + paper);
+  seg(ex, 3, glow ? '#fff36a' : '#ff5a1f');
+  if (glow) { ctx.globalAlpha = 0.35 + 0.15 * Math.sin(T * 30); blockCircle(ex + f * 2, sy, 8, '#ffb43a'); ctx.globalAlpha = 1; }
+  return { x: ex + f * 2, y: sy };
+}
+function bubble(text, x, y) {
+  const w = text.length * 12 + 12;
+  const bx = Math.round(clamp(x - w / 2, 4, W - w - 4)), by = Math.round(y - 32);
+  rect(bx - 2, by - 2, w + 4, 26, '#000'); rect(bx, by, w, 22, '#fff');
+  rect(x - 5, by + 22, 10, 4, '#000'); rect(x - 3, by + 22, 6, 3, '#fff');
+  rect(x - 3, by + 26, 6, 4, '#000'); rect(x - 1, by + 25, 2, 3, '#fff');
+  txt(text, bx + w / 2, by + 4, 2, '#000', 'center', null);
+}
+
+// ------------------------------------------------------------
+//  Backgrounds
+// ------------------------------------------------------------
+function drawClinic() {
+  rect(0, 0, W, 260, '#cdeee3');
+  for (let x = 0; x < W; x += 48) rect(x, 28, 24, 162, '#c4e9dc');
+  rect(0, 190, W, 62, '#a8dccb');
+  for (let x = 0; x < W; x += 32) rect(x, 190, 2, 62, '#93cdb9');
+  rect(0, 220, W, 2, '#93cdb9');
+  rect(0, 252, W, 8, '#5f9e8c');
+  for (let y = 260, r = 0; y < H; y += 20, r++)
+    for (let x = 0, c = 0; x < W; x += 40, c++) rect(x, y, 40, 20, (r + c) % 2 ? '#d3dbe6' : '#eef1f6');
+  // window
+  rect(88, 48, 114, 104, '#fff'); rect(94, 54, 102, 92, '#8fd3ff');
+  rect(112, 72, 28, 8, '#fff'); rect(104, 80, 48, 8, '#fff'); rect(150, 104, 24, 6, '#fff'); rect(144, 110, 40, 6, '#fff');
+  rect(143, 54, 4, 92, '#fff'); rect(94, 98, 102, 4, '#fff'); rect(82, 150, 126, 8, '#e6e6e6');
+  // red cross sign
+  rect(294, 42, 52, 52, '#2f7f6c'); rect(298, 46, 44, 44, '#fff');
+  rect(314, 52, 12, 32, '#e03535'); rect(304, 62, 32, 12, '#e03535');
+  txt('CLINIC', 320, 102, 2, '#2f7f6c', 'center', '#e8fff7');
+  // clock
+  blockCircle(420, 70, 20, '#2f7f6c'); blockCircle(420, 70, 16, '#fff');
+  rect(418, 56, 4, 16, '#222'); rect(420, 68, 10, 4, '#222');
+  // eye chart
+  rect(496, 46, 64, 100, '#fff'); rect(496, 46, 64, 4, '#e03535');
+  txt('E', 528, 56, 3, '#222', 'center', null); txt('FP', 528, 84, 2, '#222', 'center', null);
+  txt('TOZ', 528, 104, 1, '#222', 'center', null); txt('LPED', 528, 116, 1, '#222', 'center', null);
+  txt('PECFD', 528, 128, 1, '#555', 'center', null);
+  // left corner desk
+  rect(8, 222, 170, 10, '#b07a48'); rect(14, 232, 158, 66, '#8f5d33');
+  rect(22, 242, 64, 22, '#a06a3c'); rect(22, 270, 64, 22, '#a06a3c'); rect(50, 250, 8, 4, '#e8c060'); rect(50, 278, 8, 4, '#e8c060');
+  rect(10, 298, 166, 6, 'rgba(0,0,0,0.15)');
+  rect(28, 166, 60, 44, '#333'); rect(32, 170, 52, 36, '#0e3b2a');
+  ctx.fillStyle = '#3cff8a';
+  const hb = [0, 0, 0, -2, 4, -10, 8, 0, 0, 0, -2, 0, 0];
+  hb.forEach((v, i) => ctx.fillRect(34 + i * 4, 188 + v, 4, 2));
+  rect(54, 210, 8, 12, '#444'); rect(22, 216, 62, 6, '#ddd');
+  rect(108, 210, 32, 12, '#fff'); rect(110, 206, 30, 4, '#f2f2f2');
+  rect(150, 198, 12, 24, '#4aa36a'); rect(152, 190, 2, 8, '#e03535'); rect(156, 188, 2, 10, '#3a6ae0');
+  // right corner desk
+  rect(462, 222, 170, 10, '#b07a48'); rect(468, 232, 158, 66, '#8f5d33');
+  rect(556, 242, 64, 22, '#a06a3c'); rect(556, 270, 64, 22, '#a06a3c'); rect(584, 250, 8, 4, '#e8c060'); rect(584, 278, 8, 4, '#e8c060');
+  rect(464, 298, 166, 6, 'rgba(0,0,0,0.15)');
+  rect(478, 188, 46, 34, '#fff'); rect(478, 188, 46, 4, '#ddd'); rect(497, 196, 8, 22, '#e03535'); rect(490, 203, 22, 8, '#e03535');
+  rect(536, 198, 12, 24, '#f39c34'); rect(536, 194, 12, 6, '#fff');
+  rect(554, 204, 10, 18, '#3a8ae0'); rect(554, 200, 10, 5, '#fff');
+  rect(590, 196, 24, 26, '#c0603a'); rect(588, 194, 28, 4, '#d8774f');
+  rect(594, 170, 8, 24, '#3a9a4a'); rect(584, 162, 12, 14, '#4cbb5c'); rect(600, 156, 12, 16, '#4cbb5c'); rect(592, 148, 10, 12, '#5fd46f');
+}
+function drawLiving() {
+  rect(0, 0, W, 260, '#f4dcae');
+  for (let x = 0; x < W; x += 40) rect(x, 28, 10, 168, '#ecca8e');
+  rect(0, 196, W, 6, '#c07d4a'); rect(0, 202, W, 50, '#9b5e34');
+  for (let x = 8; x < W; x += 80) rect(x, 210, 64, 34, '#87502b');
+  rect(0, 252, W, 8, '#5a321a');
+  for (let y = 260, r = 0; y < H; y += 20, r++) {
+    rect(0, y, W, 20, r % 2 ? '#b97a43' : '#b37440'); rect(0, y + 18, W, 2, '#8f5a2e');
+    for (let x = (r % 2) * 60; x < W; x += 120) rect(x, y, 2, 18, '#8f5a2e');
+  }
+  // window with night sky + curtains
+  rect(38, 48, 114, 104, '#fff'); rect(44, 54, 102, 92, '#22306a');
+  blockCircle(120, 80, 12, '#fff6c8'); blockCircle(126, 76, 10, '#22306a');
+  [[60, 70], [80, 110], [100, 64], [70, 128], [130, 120], [56, 100]].forEach(([a, b]) => rect(a, b, 4, 4, '#fff'));
+  rect(93, 54, 4, 92, '#fff'); rect(44, 98, 102, 4, '#fff');
+  rect(20, 38, 150, 6, '#5a321a'); rect(24, 44, 24, 130, '#c0392b'); rect(142, 44, 24, 130, '#c0392b');
+  rect(30, 44, 4, 130, '#a5281d'); rect(152, 44, 4, 130, '#a5281d');
+  // painting above sofa
+  rect(266, 56, 108, 72, '#c8a040'); rect(272, 62, 96, 60, '#87ceeb');
+  rect(272, 100, 96, 22, '#4caf50'); blockCircle(300, 104, 18, '#3d9142'); blockCircle(344, 106, 14, '#57bb5c');
+  blockCircle(348, 78, 8, '#ffd23f');
+  // rug
+  rect(150, 318, 340, 66, '#d9a441'); rect(156, 324, 328, 54, '#8e3b46');
+  for (let x = 172; x < 470; x += 32) rect(x, 346, 12, 10, '#d9a441');
+  // side table with ashtray + lamp
+  rect(116, 262, 68, 8, '#7a4a26'); rect(144, 270, 10, 38, '#6b3e1f'); rect(130, 306, 38, 6, '#6b3e1f');
+  rect(122, 254, 34, 8, '#8a8a92'); rect(126, 254, 26, 4, '#5a5a62');
+  rect(166, 244, 8, 18, '#c8a040'); rect(160, 260, 20, 4, '#c8a040');
+  rect(152, 216, 36, 28, '#fff1b8'); rect(156, 212, 28, 4, '#fff1b8');
+  ctx.globalAlpha = 0.18; blockCircle(170, 232, 44, '#fff7c0'); ctx.globalAlpha = 1;
+  // sofa (center)
+  rect(200, 196, 240, 10, '#5a8bd0'); rect(200, 204, 240, 58, '#3d6fb6');
+  rect(210, 208, 70, 50, '#4a7cc4'); rect(285, 208, 70, 50, '#4a7cc4'); rect(360, 208, 70, 50, '#4a7cc4');
+  rect(200, 260, 240, 30, '#3463a3'); rect(279, 262, 2, 26, '#2a548f'); rect(359, 262, 2, 26, '#2a548f');
+  rect(204, 290, 232, 16, '#2a548f');
+  rect(182, 226, 28, 82, '#355f9e'); rect(182, 222, 28, 8, '#5a8bd0');
+  rect(430, 226, 28, 82, '#355f9e'); rect(430, 222, 28, 8, '#5a8bd0');
+  rect(190, 306, 8, 10, '#222'); rect(442, 306, 8, 10, '#222');
+  // dining table + chairs (right corner)
+  rect(542, 196, 40, 6, '#6b3e1f'); rect(544, 202, 6, 46, '#6b3e1f'); rect(574, 202, 6, 46, '#6b3e1f'); rect(550, 210, 24, 4, '#6b3e1f'); rect(550, 224, 24, 4, '#6b3e1f');
+  rect(494, 244, 142, 14, '#fff'); for (let x = 494; x < 636; x += 14) rect(x, 244, 7, 14, '#e05a5a');
+  rect(500, 258, 130, 6, '#7a4a26'); rect(506, 264, 8, 58, '#6b3e1f'); rect(616, 264, 8, 58, '#6b3e1f');
+  rect(466, 232, 8, 90, '#6b3e1f'); rect(466, 282, 34, 8, '#7a4a26'); rect(494, 290, 6, 32, '#6b3e1f');
+  rect(470, 244, 4, 4, '#8a5a30'); rect(470, 260, 4, 4, '#8a5a30');
+  // vase
+  rect(606, 222, 12, 22, '#3a8ae0'); rect(610, 206, 2, 16, '#3a9a4a'); rect(604, 200, 8, 8, '#ff5f9e'); rect(612, 204, 8, 8, '#ffd23f');
+}
+
+// ------------------------------------------------------------
+//  Game state
+// ------------------------------------------------------------
+let state = 'title', sel = 0, cur = null, joy = 0, total = 0, T = 0, G = {}, isTouch = false;
+let toast = null;
+try { total = parseInt(localStorage.getItem('joypoints_total') || '0', 10) || 0; } catch (e) {}
+function save() { try { localStorage.setItem('joypoints_total', String(total)); } catch (e) {} }
+const keys = {}, held = {}, pressed = {};
+let prevAction = false;
+const ptr = { x: 0, y: 0, btn: null, aim: false };
+const FEET = 360, S = 4, TOP = FEET - 32 * S;     // clinic character placement
+const SIT_X = 288, SIT_Y = 262 - 21 * S;          // sofa seat placement
+
+function addFloat(text, x, y, col = '#ffe14d', sz = 2) { G.fx.push({ text, x, y, col, sz, life: 1.2 }); }
+function addBubble(text, x, y, dur = 1) { G.bubbles = G.bubbles.filter(b => Math.abs(b.x - x) > 40); G.bubbles.push({ text, x, y, life: dur }); }
+function score(n, x, y) { joy += n; total += n; save(); addFloat('+' + n, x, y); SFX.coin(); }
+function showToast(t) { toast = { text: t, life: 1.6 }; }
+
+function startGame(ch) {
+  cur = ch; joy = 0; state = 'game';
+  switch (ch.id) {
+    case 'kirti':  initDress(); break;
+    case 'megh':   initMelee(C.megh, C.kirti, 'boink'); break;
+    case 'nikhil': initMelee(C.nikhil, C.megh, 'punch'); break;
+    case 'tara':   initThrow(); break;
+    case 'ayush':  initDrink(); break;
+    case 'aditi':  initSmoke(); break;
+  }
+  G.fx = []; G.bubbles = []; G.parts = []; G.shake = 0;
+  SFX.select();
+}
+
+// ---------------- MELEE (Megh boinks Kirti / Nikhil punches Megh) ----------------
+function initMelee(me, target, kind) {
+  G = { mode: 'melee', bg: 'clinic', me, target, kind,
+    p: { x: 110, facing: 1, atk: 0, hit: false, walkT: 0, moving: false },
+    n: { x: 440, facing: -1, tx: 440, wait: 1, hurt: 0, kb: 0, walkT: 0, moving: false } };
+}
+function pickTarget() {
+  const px = G.p.x;
+  if (Math.random() < 0.45) return px < W / 2 ? rnd(W / 2, W - 84) : rnd(20, W / 2 - 64);
+  return rnd(20, W - 84);
+}
+function updMelee(dt) {
+  const p = G.p, n = G.n;
+  let mv = (held.right ? 1 : 0) - (held.left ? 1 : 0);
+  p.moving = mv !== 0;
+  if (mv) { p.facing = mv; p.x += mv * (p.atk > 0 ? 60 : 170) * dt; p.walkT += dt; }
+  p.x = clamp(p.x, 4, W - 68);
+  if (pressed.action && p.atk <= 0) { p.atk = 0.4; p.hit = false; SFX.swish(); }
+  if (p.atk > 0) {
+    p.atk -= dt;
+    const t = 0.4 - p.atk, strikeAt = G.kind === 'boink' ? 0.14 : 0.07;
+    if (!p.hit && t >= strikeAt) { p.hit = true; tryHit(); }
+  }
+  if (n.hurt > 0) { n.hurt -= dt; n.x += n.kb * dt; n.kb *= Math.pow(0.03, dt); n.moving = false; if (n.hurt <= 0) { n.wait = 0; n.tx = pickTarget(); } }
+  else if (n.wait > 0) { n.wait -= dt; n.moving = false; if (n.wait <= 0) n.tx = pickTarget(); }
+  else {
+    const d = n.tx - n.x;
+    if (Math.abs(d) < 4) { n.wait = rnd(0.5, 2); n.facing = Math.sign(p.x - n.x) || -1; }
+    else { n.facing = Math.sign(d); n.x += n.facing * 80 * dt; n.walkT += dt; n.moving = true; }
+  }
+  n.x = clamp(n.x, 4, W - 68);
+}
+function tryHit() {
+  const p = G.p, n = G.n, dx = n.x - p.x;
+  if (n.hurt > 0 || !(Math.abs(dx) < 84 && (dx * p.facing > 0 || Math.abs(dx) < 24))) return;
+  const hx = n.x + 32, dir = Math.sign(dx) || p.facing;
+  if (G.kind === 'boink') { SFX.boink(); setTimeout(() => voice('ow'), 150); addBubble('OW!', hx, TOP - 6); }
+  else { SFX.thwack(); setTimeout(() => voice('ugh'), 60); addBubble('UGH!', hx, TOP - 6); }
+  n.hurt = 0.9; n.kb = dir * 280; n.facing = -dir;
+  score(10, hx, TOP - 50);
+  G.shake = 0.2;
+  for (let i = 0; i < 8; i++) G.parts.push({ type: 'spark', x: hx - dir * 10, y: TOP + (G.kind === 'boink' ? 4 : 50), vx: rnd(-160, 160), vy: rnd(-160, 60), life: 0.4, max: 0.4, col: pick(['#ffe14d', '#fff', '#ff8a3d']) });
+}
+function renderMelee() {
+  drawClinic();
+  const n = G.n, p = G.p;
+  shadow(n.x + 32, FEET); shadow(p.x + 32, FEET);
+  drawPerson(G.target, n.x, TOP, S, { facing: n.facing, walk: n.moving ? wf(n.walkT) : 0, expr: n.hurt > 0 ? 'hurt' : 'normal' });
+  if (n.hurt > 0) drawStars(n.x + 32, TOP - 2, T);
+  let pose = 'down';
+  if (p.atk > 0) {
+    const t = 0.4 - p.atk;
+    pose = G.kind === 'boink' ? (t < 0.14 ? 'up' : 'bonk') : (t < 0.07 ? 'down' : (t < 0.3 ? 'forward' : 'down'));
+  }
+  drawPerson(G.me, p.x, TOP, S, { facing: p.facing, pose, walk: p.moving ? wf(p.walkT) : 0, expr: p.atk > 0 ? 'happy' : 'normal' });
+}
+
+// ---------------- THROW (Tara throws chocolate at Megh) ----------------
+const GRAV = 900;
+function initThrow() {
+  G = { mode: 'throw', bg: 'clinic', me: C.tara, target: C.megh,
+    p: { x: 40, walkT: 0, moving: false, after: 0 },
+    n: { x: 480, facing: -1, dir: -1, wait: 0.6, hurt: 0, walkT: 0, moving: false },
+    angle: 45, power: 0, pdir: 1, charging: false, chocs: [], cool: 0 };
+}
+function throwOrigin() { return { x: G.p.x + 58, y: TOP + 6 }; }
+function updThrow(dt) {
+  const p = G.p, n = G.n;
+  const mv = (held.right ? 1 : 0) - (held.left ? 1 : 0);
+  p.moving = mv !== 0; if (mv) { p.x += mv * 140 * dt; p.walkT += dt; }
+  p.x = clamp(p.x, 4, 220);
+  if (held.up) G.angle += 50 * dt;
+  if (held.down) G.angle -= 50 * dt;
+  if (ptr.aim) { const o = throwOrigin(); G.angle = Math.atan2(o.y - ptr.y, ptr.x - o.x) * 180 / Math.PI; }
+  G.angle = clamp(G.angle, 5, 80);
+  G.cool -= dt; p.after -= dt;
+  if (held.action && G.cool <= 0) {
+    if (!G.charging) { G.charging = true; G.power = 0; G.pdir = 1; }
+    G.power += G.pdir * dt * 1.1;
+    if (G.power > 1) { G.power = 1; G.pdir = -1; }
+    if (G.power < 0) { G.power = 0; G.pdir = 1; }
+  } else if (G.charging) {
+    G.charging = false;
+    const o = throwOrigin(), v = 280 + 520 * G.power, a = G.angle * Math.PI / 180;
+    G.chocs.push({ x: o.x, y: o.y, vx: v * Math.cos(a), vy: -v * Math.sin(a), rot: 0, spin: 14, landed: false, life: 1.4, scored: false, bumped: false });
+    SFX.whoosh(); p.after = 0.3; G.cool = 0.45;
+  }
+  // chocolates
+  for (const c of G.chocs) {
+    if (c.landed) { c.life -= dt; continue; }
+    c.vy += GRAV * dt; c.x += c.vx * dt; c.y += c.vy * dt; c.rot += c.spin * dt;
+    const hx0 = n.x + 8, hx1 = n.x + 56;
+    if (!c.scored && n.hurt <= 0 && c.x > hx0 && c.x < hx1 && c.y > TOP - 10 && c.y < TOP + 42) {
+      c.scored = true; SFX.boink(); n.hurt = 0.9; n.wait = 0;
+      score(10, n.x + 32, TOP - 50); addFloat('BOINK!', n.x + 32, TOP - 80, '#ff7eb6', 3);
+      c.vx = -Math.abs(c.vx) * 0.3 - 60; c.vy = -320; G.shake = 0.15;
+      for (let i = 0; i < 8; i++) G.parts.push({ type: 'spark', x: c.x, y: c.y, vx: rnd(-150, 150), vy: rnd(-150, 50), life: 0.4, max: 0.4, col: pick(['#ffe14d', '#fff', '#c58a52']) });
+    } else if (!c.scored && !c.bumped && c.x > n.x + 12 && c.x < n.x + 52 && c.y >= TOP + 42 && c.y < FEET - 6) {
+      c.bumped = true; c.vx = -c.vx * 0.3; c.vy *= 0.3; SFX.thud();
+    }
+    if (c.y >= FEET + 4) {
+      c.y = FEET + 4;
+      if (c.vy > 260) { c.vy *= -0.3; c.vx *= 0.5; SFX.thud(); } else { c.landed = true; c.spin = 0; }
+    }
+    if (c.x > W + 40 || c.x < -40) { c.landed = true; c.life = 0; }
+  }
+  G.chocs = G.chocs.filter(c => !c.landed || c.life > 0);
+  // Megh paces around
+  if (n.hurt > 0) { n.hurt -= dt; n.moving = false; }
+  else if (n.wait > 0) { n.wait -= dt; n.moving = false; n.facing = -1; }
+  else {
+    n.x += n.dir * 70 * dt; n.facing = n.dir; n.walkT += dt; n.moving = true;
+    if (n.x < 360) n.dir = 1; if (n.x > W - 70) n.dir = -1;
+    if (Math.random() < dt * 0.45) n.wait = rnd(0.4, 1.4);
+  }
+}
+function renderThrow() {
+  drawClinic();
+  const p = G.p, n = G.n;
+  shadow(n.x + 32, FEET); shadow(p.x + 32, FEET);
+  drawPerson(G.target, n.x, TOP, S, { facing: n.facing, walk: n.moving ? wf(n.walkT) : 0, expr: n.hurt > 0 ? 'hurt' : 'normal' });
+  if (n.hurt > 0) drawStars(n.x + 32, TOP - 2, T);
+  const ready = G.cool <= 0;
+  const pose = G.charging ? 'up' : (p.after > 0 ? 'forward' : (ready ? 'hold' : 'down'));
+  const info = drawPerson(G.me, p.x, TOP, S, { facing: 1, pose, walk: p.moving ? wf(p.walkT) : 0, expr: p.after > 0 ? 'happy' : 'normal' });
+  if (ready && (pose === 'hold' || pose === 'up')) drawChoc(info.hx, info.hy, pose === 'up' ? -0.6 : 0, 0.8);
+  // aim preview + power bar
+  if (ready) {
+    const o = throwOrigin(), pw = G.charging ? G.power : 0.45;
+    const v = 280 + 520 * pw, a = G.angle * Math.PI / 180;
+    for (let i = 1; i <= 7; i++) {
+      const t = i * 0.05;
+      const x = o.x + v * Math.cos(a) * t, y = o.y - v * Math.sin(a) * t + 0.5 * GRAV * t * t;
+      rect(Math.round(x) - 2, Math.round(y) - 2, 4, 4, i % 2 ? '#fff' : '#ff7eb6');
+    }
+    const bx = p.x, by = TOP - 30;
+    rect(bx - 2, by - 2, 68, 12, '#000'); rect(bx, by, 64, 8, '#333');
+    const pc = G.charging ? G.power : 0;
+    rect(bx, by, Math.round(64 * pc), 8, pc < 0.5 ? '#4cd964' : pc < 0.8 ? '#ffd23f' : '#ff4a4a');
+    txt('POWER', bx + 32, by - 12, 1, '#fff', 'center');
+  }
+  for (const c of G.chocs) { ctx.globalAlpha = c.landed ? clamp(c.life / 0.5, 0, 1) : 1; drawChoc(c.x, c.y, c.rot); }
+  ctx.globalAlpha = 1;
+}
+
+// ---------------- DRINK (Ayush finishes wine bottles) ----------------
+function initDrink() {
+  G = { mode: 'drink', bg: 'living', me: C.ayush, wine: 1, bottles: 0, glug: 0, hic: 5, hicJump: 0, flying: [], pop: 0, hand: { hx: 364, hy: 242 } };
+}
+function bottleSlot(i) {
+  if (i < 10) return { x: 508 + i * 12, y: 232, u: 3 };
+  const j = i - 10; return { x: 470 + (j % 14) * 12, y: 362 - Math.floor(j / 14) * 10, u: 3 };
+}
+function updDrink(dt) {
+  const drinking = held.action && G.pop <= 0;
+  G.drinking = drinking;
+  if (G.pop > 0) { G.pop -= dt; if (G.pop <= 0) SFX.pop(); }
+  if (drinking) {
+    G.wine -= dt * 0.3; G.glug -= dt;
+    if (G.glug <= 0) { G.glug = 0.35; SFX.glug(); }
+    if (G.wine <= 0) {
+      const idx = G.bottles; G.bottles++;
+      score(10, 320, 150);
+      addBubble(pick(['AAAH!', 'CHEERS!', 'ONE MORE!', 'YUMMY!', 'BURP!']), 320, SIT_Y - 6, 1.1);
+      const s = bottleSlot(idx);
+      G.flying.push({ x0: G.hand.hx, y0: G.hand.hy, x1: s.x, y1: s.y, t: 0, dur: 0.7, idx });
+      G.wine = 1; G.pop = 0.6;
+    }
+  } else G.glug = 0.05;
+  for (const b of G.flying) { b.t += dt; if (b.t >= b.dur && !b.done) { b.done = true; SFX.clink(); } }
+  G.flying = G.flying.filter(b => !b.done);
+  const tipsy = Math.min(G.bottles / 6, 1);
+  if (G.bottles >= 2) {
+    G.hic -= dt;
+    if (G.hic <= 0) { SFX.hic(); addBubble('HIC!', 320, SIT_Y - 6, 0.6); G.hic = rnd(1.5, 5) / (1 + tipsy); G.hicJump = 0.15; }
+  }
+  G.hicJump -= dt;
+}
+function renderDrink() {
+  const tipsy = Math.min(G.bottles / 6, 1);
+  drawLiving();
+  // empties on the table (and the floor once the table is full)
+  const flyingIdx = new Set(G.flying.map(b => b.idx));
+  for (let i = 0; i < G.bottles; i++) { if (flyingIdx.has(i)) continue; const s = bottleSlot(i); drawBottle(s.x, s.y, i >= 10 ? 1.57 : 0, s.u); }
+  const sway = Math.round(Math.sin(T * 2.2) * tipsy * 5);
+  const info = drawPerson(G.me, SIT_X + sway, SIT_Y - (G.hicJump > 0 ? 4 : 0), S, {
+    facing: 1, sit: true, pose: G.drinking ? 'mouth' : 'hold',
+    expr: G.drinking ? 'gulp' : (tipsy > 0.3 ? 'happy' : 'normal'), blush: tipsy * 0.9 });
+  G.hand = info;
+  if (G.pop <= 0) {
+    if (G.drinking) { const th = -1.85; drawBottle(info.mx - Math.sin(th) * 18, info.my + Math.cos(th) * 18, th, 4); }
+    else drawBottle(info.hx, info.hy - 4, 0.15, 4);
+  }
+  for (const b of G.flying) {
+    const k = clamp(b.t / b.dur, 0, 1);
+    drawBottle(b.x0 + (b.x1 - b.x0) * k, b.y0 + (b.y1 - b.y0) * k - Math.sin(Math.PI * k) * 80, k * 12, 3 + (1 - k));
+  }
+  // wine meter
+  rect(244, 340, 152, 20, '#000'); rect(248, 344, 144, 12, '#3a1020');
+  rect(248, 344, Math.round(144 * clamp(G.wine, 0, 1)), 12, '#b0173a');
+  txt('WINE LEFT', 320, 328, 1, '#fff', 'center');
+  txt('BOTTLES: ' + G.bottles, 320, 364, 1, '#ffe14d', 'center');
+}
+
+// ---------------- SMOKE (Aditi smokes a cigarette) ----------------
+function initSmoke() {
+  G = { mode: 'smoke', bg: 'living', me: C.aditi, burn: 1, cigs: 0, inhale: 0, inhSnd: 0, light: 0.9, wisp: 0, butts: 0, exhales: 0, flying: [], ember: null, mouth: null };
+}
+function updSmoke(dt) {
+  const lit = G.light <= 0;
+  if (G.light > 0) { const prev = G.light; G.light -= dt; if (prev > 0.5 && G.light <= 0.5) SFX.click(); }
+  const smoking = held.action && lit;
+  G.smoking = smoking;
+  if (smoking) {
+    G.burn -= dt * 0.22; G.inhale += dt; G.inhSnd -= dt;
+    if (G.inhSnd <= 0) { G.inhSnd = 0.45; SFX.inhale(); }
+  } else {
+    if (G.inhale > 0.25 && G.mouth) exhale();
+    G.inhale = 0; G.inhSnd = 0;
+    if (lit) G.burn -= dt * 0.01;
+  }
+  // idle wisps from the ember
+  G.wisp -= dt;
+  if (G.wisp <= 0 && G.ember && lit) {
+    G.wisp = smoking ? 0.3 : 0.18;
+    G.parts.push({ type: 'smoke', x: G.ember.x, y: G.ember.y - 2, vx: rnd(-8, 8), vy: rnd(-30, -20), r: 2, grow: 5, life: 1.6, max: 1.6, g: -4, a: 0.35 });
+  }
+  if (G.burn <= 0 && lit) {
+    G.cigs++; G.butts++;
+    score(10, 320, 150);
+    addBubble(pick(['AHHH...', 'RELAXING!', 'ONE MORE...', 'BLISS!']), 320, SIT_Y - 6, 1.1);
+    if (G.ember) G.flying.push({ x0: G.ember.x, y0: G.ember.y, x1: 136 + (G.butts % 4) * 5, y1: 254, t: 0, dur: 0.6 });
+    G.burn = 1; G.light = 1.0;
+  }
+  for (const b of G.flying) b.t += dt;
+  G.flying = G.flying.filter(b => b.t < b.dur);
+}
+function exhale() {
+  const m = G.mouth, f = -1, n = Math.min(18, Math.round(5 + G.inhale * 6));
+  for (let i = 0; i < n; i++) G.parts.push({ type: 'smoke', x: m.x + f * 6, y: m.y, vx: f * rnd(30, 90), vy: rnd(-40, -5), r: rnd(3, 6), grow: rnd(10, 18), life: rnd(1.2, 2), max: 2, g: -10, a: 0.6, drag: 0.5, delay: i * 0.05 });
+  SFX.exhale(); G.exhales++;
+  if (G.exhales % 3 === 0) {
+    G.parts.push({ type: 'ring', x: m.x - 12, y: m.y, vx: -50, vy: -25, r: 6, grow: 14, life: 2, max: 2, delay: 0.4 });
+    addFloat('SMOKE RING!', m.x - 60, m.y - 40, '#dfe6ff', 1);
+  }
+}
+function renderSmoke() {
+  drawLiving();
+  for (let i = 0; i < Math.min(G.butts, 12); i++) { const bx = 126 + (i % 6) * 4, by = 252 - Math.floor(i / 6) * 2; rect(bx, by, 3, 2, '#f4f4f4'); rect(bx, by, 1, 2, '#d98b3a'); }
+  const lit = G.light <= 0;
+  const info = drawPerson(G.me, SIT_X, SIT_Y, S, { facing: -1, sit: true, pose: G.smoking ? 'mouth' : 'hold', expr: G.smoking ? 'smoke' : 'normal' });
+  G.mouth = { x: info.mx, y: info.my };
+  if (G.smoking) G.ember = drawCig(Math.round(info.mx) - 2, Math.round(info.my), -1, G.burn, true);
+  else G.ember = drawCig(Math.round(info.hx), Math.round(info.hy), -1, G.burn, false);
+  if (!lit) {
+    G.ember = null;
+    const ex = Math.round(info.hx) - 30, ey = Math.round(info.hy);
+    rect(ex - 4, ey + 4, 8, 14, '#e03535'); rect(ex - 4, ey + 2, 8, 3, '#aaa');
+    if (G.light < 0.5) { const fl = Math.sin(T * 40) > 0; rect(ex - 2, ey - 6, 4, 8, '#ff8a1f'); rect(ex - 1, ey - (fl ? 10 : 8), 2, 6, '#fff36a'); }
+  }
+  for (const b of G.flying) {
+    const k = b.t / b.dur;
+    rect(Math.round(b.x0 + (b.x1 - b.x0) * k), Math.round(b.y0 + (b.y1 - b.y0) * k - Math.sin(Math.PI * k) * 50), 6, 3, '#f4f4f4');
+  }
+  rect(244, 340, 152, 20, '#000'); rect(248, 344, 144, 12, '#333');
+  rect(248, 344, Math.round(144 * clamp(G.burn, 0, 1)), 12, '#f4f4f4'); rect(248, 344, 10, 12, '#d98b3a');
+  txt('CIGARETTE LEFT', 320, 328, 1, '#fff', 'center');
+  txt('FINISHED: ' + G.cigs, 320, 364, 1, '#ffe14d', 'center');
+}
+
+// ---------------- DRESS UP (Kirti) ----------------
+const SHIRTS = [['RED', '#e8423f'], ['SKY', '#47b3ff'], ['SUNNY', '#ffd23f']];
+const PANTS  = [['JEANS', '#3552a8'], ['KHAKI', '#c4a06a']];
+const NAILS  = [['RUBY', '#e0103c'], ['LILAC', '#b56cff']];
+const DROWS = [{ label: 'T-SHIRT', y: 66, list: SHIRTS }, { label: 'PANTS', y: 156, list: PANTS }, { label: 'NAILS', y: 246, list: NAILS }];
+const POSE_BTN = { x: 310, y: 332, w: 300, h: 42 };
+const swatchRect = (r, i) => ({ x: 310 + i * 76, y: DROWS[r].y, w: 64, h: 52 });
+function initDress() { G = { mode: 'dress', opt: [0, 0, 0], row: 0, pose: 0, flash: 0 }; }
+function strikePose() {
+  G.pose = 1.6; G.flash = 0.25; SFX.camera();
+  addFloat(pick(['FABULOUS!', 'STUNNING!', 'SO STYLISH!', 'GORGEOUS!', 'ICONIC!']), 160, 96, '#fff', 3);
+  for (let i = 0; i < 16; i++) G.parts.push({ type: 'spark', x: 160 + rnd(-80, 80), y: rnd(110, 340), vx: rnd(-30, 30), vy: rnd(-60, -20), life: 1, max: 1, col: pick(['#fff', '#ffe14d', '#ff7eb6', '#7fe7ff']) });
+}
+function dressKey(code) {
+  if (code === 'ArrowUp' || code === 'KeyW') { G.row = (G.row + 3) % 4; SFX.blip(); }
+  else if (code === 'ArrowDown' || code === 'KeyS') { G.row = (G.row + 1) % 4; SFX.blip(); }
+  else if (G.row < 3 && ['ArrowLeft', 'KeyA', 'ArrowRight', 'KeyD'].includes(code)) {
+    const n = DROWS[G.row].list.length, d = (code === 'ArrowLeft' || code === 'KeyA') ? -1 : 1;
+    G.opt[G.row] = (G.opt[G.row] + d + n) % n; SFX.blip();
+  }
+  else if (code === 'Enter' || code === 'Space') strikePose();
+}
+const inR = (x, y, r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+function dressClick(x, y) {
+  for (let r = 0; r < 3; r++) for (let i = 0; i < DROWS[r].list.length; i++)
+    if (inR(x, y, swatchRect(r, i))) { G.row = r; G.opt[r] = i; SFX.blip(); return; }
+  if (inR(x, y, POSE_BTN)) { G.row = 3; strikePose(); }
+}
+function updDress(dt) { G.pose -= dt; G.flash -= dt; }
+function renderDress() {
+  rect(0, 0, W, 300, '#ffd3e6');
+  for (let y = 40; y < 300; y += 40) for (let x = (y / 40 % 2) * 20; x < 290; x += 40) star(x + 10, y, '#ffe9f3', 1);
+  rect(0, 300, W, 100, '#e89ac0'); for (let x = 0; x < W; x += 40) rect(x, 300, 20, 100, '#e290b8');
+  ctx.fillStyle = 'rgba(255,255,220,0.28)';
+  ctx.beginPath(); ctx.moveTo(140, 28); ctx.lineTo(180, 28); ctx.lineTo(268, 372); ctx.lineTo(52, 372); ctx.closePath(); ctx.fill();
+  txt('DRESS UP KIRTI!', 160, 40, 2, '#c2185b', 'center', '#fff');
+  rect(52, 366, 216, 10, '#fff'); rect(62, 376, 196, 20, '#d06090');
+  const posing = G.pose > 0;
+  drawPerson(C.kirti, 96, 110, 8, { facing: 1, coat: false, shirt: SHIRTS[G.opt[0]][1], pants: PANTS[G.opt[1]][1], nails: NAILS[G.opt[2]][1], pose: posing ? 'up' : 'down', expr: posing ? 'happy' : 'normal' });
+  // options panel
+  rect(288, 38, 344, 354, '#ff7eb6'); rect(292, 42, 336, 346, '#2b1640');
+  const blink = Math.floor(T * 4) % 2 === 0;
+  DROWS.forEach((row, r) => {
+    txt(row.label, 310, row.y - 16, 2, G.row === r ? '#ffe14d' : '#fff');
+    if (G.row === r && blink) txt('>', 296, row.y + 18, 2, '#ffe14d');
+    row.list.forEach(([name, col], i) => {
+      const s = swatchRect(r, i), chosen = G.opt[r] === i;
+      rect(s.x - 3, s.y - 3, s.w + 6, s.h + 6, chosen ? '#ffe14d' : '#4a2a6a');
+      rect(s.x, s.y, s.w, s.h, '#3a2056');
+      const cx = s.x + s.w / 2;
+      if (r === 0) { rect(cx - 12, s.y + 12, 24, 30, col); rect(cx - 22, s.y + 12, 10, 12, col); rect(cx + 12, s.y + 12, 10, 12, col); rect(cx - 5, s.y + 12, 10, 4, '#3a2056'); }
+      else if (r === 1) { rect(cx - 14, s.y + 8, 28, 8, col); rect(cx - 14, s.y + 16, 12, 30, col); rect(cx + 2, s.y + 16, 12, 30, col); rect(cx - 14, s.y + 8, 28, 2, '#2a1a10'); }
+      else { rect(cx - 4, s.y + 6, 8, 12, '#222'); rect(cx - 10, s.y + 18, 20, 26, col); rect(cx - 6, s.y + 22, 4, 12, 'rgba(255,255,255,0.5)'); }
+      if (chosen) txt(name, cx, s.y + s.h + 6, 1, '#ffe14d', 'center');
+    });
+  });
+  // nail close-up
+  const nc = NAILS[G.opt[2]][1], sk = C.kirti.skin;
+  rect(486, 272, 60, 40, sk);
+  for (let i = 0; i < 4; i++) { const fx = 486 + i * 15; rect(fx, 240 - (i === 1 || i === 2 ? 4 : 0), 12, 36 + (i === 1 || i === 2 ? 4 : 0), sk); rect(fx + 2, 240 - (i === 1 || i === 2 ? 4 : 0), 8, 10, nc); rect(fx + 3, 242 - (i === 1 || i === 2 ? 4 : 0), 2, 3, '#fff'); }
+  rect(546, 282, 18, 14, sk); rect(556, 276, 12, 12, sk); rect(558, 276, 8, 8, nc);
+  // pose button
+  const b = POSE_BTN;
+  rect(b.x - 3, b.y - 3, b.w + 6, b.h + 6, G.row === 3 ? '#ffe14d' : '#ff7eb6');
+  rect(b.x, b.y, b.w, b.h, posing ? '#ff4f9a' : '#c2185b');
+  txt('STRIKE A POSE!', b.x + b.w / 2, b.y + 14, 2, '#fff', 'center');
+}
+
+// ------------------------------------------------------------
+//  Effects (shared)
+// ------------------------------------------------------------
+function updFx(dt) {
+  G.shake = Math.max(0, G.shake - dt);
+  for (const f of G.fx) { f.life -= dt; f.y -= 30 * dt; }
+  G.fx = G.fx.filter(f => f.life > 0);
+  for (const b of G.bubbles) b.life -= dt;
+  G.bubbles = G.bubbles.filter(b => b.life > 0);
+  for (const p of G.parts) {
+    if (p.delay > 0) { p.delay -= dt; continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.g || 0) * dt;
+    if (p.drag) p.vx *= Math.pow(p.drag, dt);
+    p.r = (p.r || 0) + (p.grow || 0) * dt; p.life -= dt;
+  }
+  G.parts = G.parts.filter(p => p.life > 0);
+}
+function renderFx() {
+  for (const p of G.parts) {
+    if (p.delay > 0) continue;
+    const k = clamp(p.life / p.max, 0, 1);
+    if (p.type === 'smoke') { ctx.globalAlpha = k * (p.a || 0.5); blockCircle(p.x, p.y, Math.round(p.r), '#e4e6ee'); }
+    else if (p.type === 'ring') {
+      ctx.globalAlpha = k * 0.7; ctx.strokeStyle = '#e4e6ee'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.ellipse(p.x, p.y, p.r, p.r * 0.6, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    else if (p.type === 'spark') { ctx.globalAlpha = k; star(Math.round(p.x), Math.round(p.y), p.col, 1); }
+  }
+  ctx.globalAlpha = 1;
+  for (const f of G.fx) { ctx.globalAlpha = clamp(f.life / 0.4, 0, 1); txt(f.text, f.x, f.y, f.sz, f.col, 'center'); }
+  ctx.globalAlpha = 1;
+  for (const b of G.bubbles) bubble(b.text, b.x, b.y);
+}
+
+// ------------------------------------------------------------
+//  Screens
+// ------------------------------------------------------------
+const STARS = Array.from({ length: 70 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() < 0.2 ? 4 : 2, v: rnd(6, 30) }));
+function starfield() {
+  rect(0, 0, W, H, '#141432');
+  for (const s of STARS) { const y = (s.y + T * s.v) % H; rect(Math.round(s.x), Math.round(y), s.s, s.s, s.s > 2 ? '#fff' : '#8888cc'); }
+}
+const LOGO_COLS = ['#ff5f5f', '#ffa23f', '#ffe14d', '#5fe36a', '#47b3ff', '#b56cff', '#ff7eb6', '#ff5f5f', '#ffa23f', '#ffe14d'];
+function logo(cx, y, sz) {
+  const s = 'JOYPOINTS!', cw = 6 * sz, x0 = cx - (s.length * cw - sz) / 2;
+  for (let i = 0; i < s.length; i++) txt(s[i], x0 + i * cw, y + Math.round(Math.sin(T * 4 + i * 0.6) * sz * 0.6), sz, LOGO_COLS[i], 'left', '#000');
+}
+function renderTitle() {
+  starfield();
+  logo(W / 2, 60, 7);
+  txt('A RETRO PARTY GAME', W / 2, 128, 2, '#9fe0ff', 'center');
+  rect(0, 352, W, 48, '#2a2a5a'); rect(0, 350, W, 2, '#6a6aaa');
+  CHARS.forEach((c, i) => drawPerson(c, 32 + i * 100, 254, 3, { facing: 1, walk: wf(T + i * 0.13), expr: 'happy' }));
+  if (Math.floor(T * 2) % 2 === 0) txt('PRESS ENTER OR CLICK TO START', W / 2, 196, 2, '#fff', 'center');
+  txt('M: MUSIC ON/OFF     V: VOICE (RETRO/REAL)     ESC: BACK', W / 2, 372, 1, '#cfcfff', 'center');
+  if (total) txt('@ TOTAL JOYPOINTS: ' + total, W / 2, 222, 1, '#ffe14d', 'center');
+}
+const cardRect = i => ({ x: 20 + (i % 3) * 205, y: 52 + Math.floor(i / 3) * 162, w: 190, h: 150 });
+function cardAt(x, y) { for (let i = 0; i < 6; i++) if (inR(x, y, cardRect(i))) return i; return -1; }
+function renderSelect() {
+  starfield();
+  logo(W / 2, 12, 4);
+  const blink = Math.floor(T * 4) % 2 === 0;
+  CHARS.forEach((ch, i) => {
+    const r = cardRect(i), on = i === sel;
+    rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, on ? (blink ? '#ffe14d' : '#ff7eb6') : '#4a4f9a');
+    rect(r.x, r.y, r.w, r.h, on ? '#3a2a6a' : '#22204a');
+    rect(r.x, r.y + 100, r.w, 2, on ? '#5a4a9a' : '#33306a');
+    const bob = on ? Math.round(Math.sin(T * 8) * 2) : 0;
+    drawPerson(ch, r.x + r.w / 2 - 24, r.y + 8 + bob + (ch.hairStyle === 'bun' ? 4 : 0), 3, { facing: 1, expr: on ? 'happy' : 'normal', pose: on ? 'up' : 'down' });
+    txt(ch.name, r.x + r.w / 2, r.y + 110, 2, on ? '#ffe14d' : '#fff', 'center');
+    txt(ch.role + ' - ' + ch.scene, r.x + r.w / 2, r.y + 132, 1, '#9fe0ff', 'center');
+  });
+  txt('CHOOSE YOUR PLAYER: ARROWS + ENTER, OR CLICK', W / 2, 374, 1, '#fff', 'center');
+  txt('@ ' + total, W - 10, 388, 1, '#ffe14d', 'right');
+}
+const HINTS = {
+  megh: 'LEFT/RIGHT: MOVE     SPACE OR CLICK: BOINK',
+  nikhil: 'LEFT/RIGHT: MOVE     SPACE OR CLICK: PUNCH',
+  tara: 'UP/DOWN: AIM   HOLD SPACE: POWER   RELEASE: THROW   (OR HOLD MOUSE TO AIM)',
+  ayush: 'HOLD SPACE (OR MOUSE) TO DRINK',
+  aditi: 'HOLD SPACE (OR MOUSE) TO PUFF - LET GO TO EXHALE',
+  kirti: 'ARROWS: CHOOSE     ENTER: STRIKE A POSE     OR CLICK'
+};
+const BTN_L = { x: 10, y: 338, w: 56, h: 50 }, BTN_R = { x: 74, y: 338, w: 56, h: 50 }, BTN_A = { x: W - 128, y: 338, w: 118, h: 50 };
+function touchButtons() {
+  if (!isTouch || G.mode === 'dress') return [];
+  if (G.mode === 'melee' || G.mode === 'throw') {
+    const b = [['L', BTN_L], ['R', BTN_R]];
+    if (G.mode === 'melee') b.push(['A', BTN_A]);
+    return b;
+  }
+  return [['A', BTN_A]];
+}
+function btnAt(x, y) { for (const [id, r] of touchButtons()) if (inR(x, y, r)) return id; return null; }
+function renderHUD() {
+  rect(0, 0, W, 28, '#000'); rect(0, 28, W, 2, '#ff7eb6');
+  txt('<MENU', 8, 8, 2, '#7fe7ff');
+  txt(cur.name + ': ' + MISSION[cur.id], 84, 11, 1, '#fff');
+  if (G.mode !== 'dress') txt('@ JOY ' + String(joy).padStart(4, '0'), W - 8, 8, 2, '#ffe14d', 'right');
+  const btns = touchButtons();
+  if (!btns.length || G.mode === 'dress') txt(HINTS[cur.id], W / 2, G.mode === 'dress' ? 30 + 2 : 388, 1, '#fff', 'center');
+  const label = { melee: G.kind === 'boink' ? 'BOINK' : 'PUNCH', drink: 'DRINK', smoke: 'PUFF' }[G.mode] || '';
+  for (const [id, r] of btns) {
+    const on = ptr.btn === id;
+    ctx.globalAlpha = on ? 0.85 : 0.55; rect(r.x, r.y, r.w, r.h, '#000'); ctx.globalAlpha = 1;
+    rect(r.x, r.y, r.w, 2, '#fff'); rect(r.x, r.y + r.h - 2, r.w, 2, '#fff'); rect(r.x, r.y, 2, r.h, '#fff'); rect(r.x + r.w - 2, r.y, 2, r.h, '#fff');
+    txt(id === 'L' ? '<' : id === 'R' ? '>' : label, r.x + r.w / 2, r.y + 18, 2, '#fff', 'center');
+  }
+}
+
+// scanline overlay
+const scan = document.createElement('canvas'); scan.width = W; scan.height = H;
+(() => { const s = scan.getContext('2d'); s.fillStyle = 'rgba(0,0,0,0.12)'; for (let y = 0; y < H; y += 3) s.fillRect(0, y, W, 1); })();
+
+// ------------------------------------------------------------
+//  Loop
+// ------------------------------------------------------------
+function update(dt) {
+  held.left = !!(keys.ArrowLeft || keys.KeyA || ptr.btn === 'L');
+  held.right = !!(keys.ArrowRight || keys.KeyD || ptr.btn === 'R');
+  held.up = !!(keys.ArrowUp || keys.KeyW);
+  held.down = !!(keys.ArrowDown || keys.KeyS);
+  held.action = !!(keys.Space || ptr.btn === 'A' || (ptr.aim && state === 'game' && G.mode === 'throw'));
+  pressed.action = held.action && !prevAction; prevAction = held.action;
+  if (toast) { toast.life -= dt; if (toast.life <= 0) toast = null; }
+  if (state !== 'game') return;
+  updFx(dt);
+  ({ melee: updMelee, throw: updThrow, drink: updDrink, smoke: updSmoke, dress: updDress })[G.mode](dt);
+}
+function render() {
+  ctx.save();
+  if (state === 'title') renderTitle();
+  else if (state === 'select') renderSelect();
+  else {
+    const tipsy = G.mode === 'drink' ? Math.min(G.bottles / 6, 1) : 0;
+    ctx.save();
+    if (G.shake > 0) ctx.translate(Math.round(rnd(-3, 3)), Math.round(rnd(-3, 3)));
+    if (tipsy) { ctx.translate(W / 2, H / 2); ctx.rotate(Math.sin(T * 1.3) * 0.012 * tipsy); ctx.translate(-W / 2, -H / 2); }
+    ({ melee: renderMelee, throw: renderThrow, drink: renderDrink, smoke: renderSmoke, dress: renderDress })[G.mode]();
+    renderFx();
+    ctx.restore();
+    if (G.mode === 'dress' && G.flash > 0) { ctx.globalAlpha = clamp(G.flash * 4, 0, 1); rect(0, 0, W, H, '#fff'); ctx.globalAlpha = 1; }
+    renderHUD();
+  }
+  if (toast) {
+    const w = toast.text.length * 12 + 20;
+    rect(W / 2 - w / 2, 40, w, 26, '#000'); txt(toast.text, W / 2, 46, 2, '#7fe7ff', 'center');
+  }
+  ctx.restore();
+  ctx.drawImage(scan, 0, 0);
+}
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; T += dt;
+  update(dt); render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ------------------------------------------------------------
+//  Input
+// ------------------------------------------------------------
+addEventListener('keydown', e => {
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+  initAudio();
+  keys[e.code] = true;
+  if (e.repeat) return;
+  if (e.code === 'KeyM') { musicOn = !musicOn; showToast('MUSIC ' + (musicOn ? 'ON' : 'OFF')); return; }
+  if (e.code === 'KeyV') { voiceMode = voiceMode === 'retro' ? 'real' : 'retro'; showToast('VOICE: ' + voiceMode.toUpperCase()); return; }
+  if (state === 'title') { if (e.code === 'Enter' || e.code === 'Space') { state = 'select'; SFX.select(); } return; }
+  if (state === 'select') {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') { sel = (sel + 5) % 6; SFX.blip(); }
+    else if (e.code === 'ArrowRight' || e.code === 'KeyD') { sel = (sel + 1) % 6; SFX.blip(); }
+    else if (e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'KeyW' || e.code === 'KeyS') { sel = (sel + 3) % 6; SFX.blip(); }
+    else if (e.code === 'Enter' || e.code === 'Space') startGame(CHARS[sel]);
+    else if (e.code === 'Escape') state = 'title';
+    return;
+  }
+  if (e.code === 'Escape') { state = 'select'; SFX.blip(); return; }
+  if (G.mode === 'dress') dressKey(e.code);
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; ptr.btn = null; ptr.aim = false; });
+
+function toCanvas(e) { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height }; }
+cv.addEventListener('pointerdown', e => {
+  initAudio();
+  const p = toCanvas(e); ptr.x = p.x; ptr.y = p.y;
+  if (e.pointerType === 'touch') isTouch = true;
+  try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+  if (state === 'title') { state = 'select'; SFX.select(); return; }
+  if (state === 'select') { const i = cardAt(p.x, p.y); if (i >= 0) { sel = i; startGame(CHARS[i]); } return; }
+  if (p.y < 30 && p.x < 80) { state = 'select'; SFX.blip(); return; }
+  if (G.mode === 'dress') { dressClick(p.x, p.y); return; }
+  const b = btnAt(p.x, p.y);
+  if (b) { ptr.btn = b; return; }
+  if (G.mode === 'throw') { ptr.aim = true; return; }
+  ptr.btn = 'A';
+});
+cv.addEventListener('pointermove', e => {
+  const p = toCanvas(e); ptr.x = p.x; ptr.y = p.y;
+  if (state === 'select' && e.pointerType === 'mouse') { const i = cardAt(p.x, p.y); if (i >= 0 && i !== sel) { sel = i; SFX.blip(); } }
+});
+const release = () => { ptr.btn = null; ptr.aim = false; };
+cv.addEventListener('pointerup', release);
+cv.addEventListener('pointercancel', release);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+</script>
+</body>
+</html>
