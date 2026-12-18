@@ -8,4 +8,5 @@ Open it in a browser to play; no build step or dependencies.
 - Each scoring action gives 10 joypoints; a running total is kept in localStorage.
 
 ## Git and GitHub
-- Repo: https://github.com/Bhuvi-Gupta/Inter_videogame (private)
+- Repo: https://github.com/Bhuvi-Gupta/Inter_videogame (public)
+- Live game (GitHub Pages, serves `index.html` from `main`): https://bhuvi-gupta.github.io/Inter_videogame/ — every push to `main` updates it
